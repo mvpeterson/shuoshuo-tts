@@ -65,20 +65,28 @@ Write the dialog now.
 
 
 def call_ollama(server: str, model: str, prompt: str,
-                temperature: float = 0.8, timeout: int = 300) -> str:
-    """Single non-streaming chat completion via the Ollama HTTP API."""
+                temperature: float = 0.8, timeout: int = 300,
+                system: str | None = None, think: bool | None = None) -> str:
+    """Single non-streaming chat completion via the Ollama HTTP API.
+
+    `think` (Ollama >= 0.12.6, Qwen3 family): pass False to disable the
+    model's thinking mode — its thinking tokens otherwise eat the output
+    budget and can leave `content` empty. None sends no such key.
+    """
     payload = json.dumps({
         "model": model,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system or SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
         ],
         "stream": False,
         "options": {"temperature": temperature},
-    }).encode("utf-8")
+    })
+    if think is not None:
+        payload = json.dumps(json.loads(payload) | {"think": think})
     req = urllib.request.Request(
         f"{server.rstrip('/')}/api/chat",
-        data=payload,
+        data=payload.encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
@@ -88,8 +96,23 @@ def call_ollama(server: str, model: str, prompt: str,
     except urllib.error.URLError as e:
         raise SystemExit(f"Cannot reach Ollama at {server}: {e}") from e
 
-    content = data.get("message", {}).get("content", "").strip()
+    msg = data.get("message", {})
+    content = (msg.get("content") or "").strip()
+    thinking = (msg.get("thinking") or "").strip()
     if not content:
+        if thinking:
+            # Model spent its whole turn thinking (e.g. think mode on a
+            # token-limited context) and never answered. Retry once without it.
+            if think is not False:
+                print("thinking consumed the whole response; "
+                      "retrying with think=false ...", file=sys.stderr)
+                return call_ollama(server=server, model=model, prompt=prompt,
+                                   temperature=temperature, timeout=timeout,
+                                   system=system, think=False)
+            raise SystemExit(
+                f"Ollama returned only thinking, no content "
+                f"({len(thinking)} thinking chars). Try a larger context "
+                f"(OLLAMA_CONTEXT_LENGTH) or a smaller --sentences count.")
         raise SystemExit(f"Ollama returned no content: {data!r}")
     return content
 

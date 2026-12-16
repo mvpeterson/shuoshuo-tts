@@ -139,6 +139,69 @@ uv run python dialog_agent.py --help
 The model output is filtered to well-formed `Speaker-N (...): text` lines before saving,
 so stray commentary or code fences don't break the TTS step.
 
+## LLM-generated stories (`story_agent.py`)
+
+Generate a continuous story (single narrator) with a local LLM (Ollama) using
+the learner's vocabulary list **plus official HSK-1 words** (nothing from
+HSK-2 or above), then read it aloud — one command for text + audio.
+
+Pipeline: vocab file + `data/hsk1.txt` → chunked LLM generation (exactly N
+sentences, only allowed words) → Ollama `/api/chat` → sentence-count check
+(retries up to 3× with a correction hint) → out-of-list word scan +
+sentence-by-sentence repair (up to 4 rounds) → `.md` → `tts.py` synthesis
+(default voice `zh-CN-YunyangNeural`).
+
+```bash
+# 100 sentences (default), voice yunyang (default)
+uv run python story_agent.py
+
+# Fewer sentences, topic hint, custom outputs
+uv run python story_agent.py --sentences 30 --topic "a day with friends" -o story.md
+
+# Text only (no audio), another voice
+uv run python story_agent.py --no-audio --voice xiaoxiao
+
+# Options
+uv run python story_agent.py --help
+#   --vocab FILE        vocabulary markdown (default data/my-chinese-vocab.md)
+#   --sentences N       number of sentences (default 100)
+#   --topic TEXT        topic hint for the story
+#   --model / --server  default qwen3.8:27b / http://localhost:11434 (env: OLLAMA_MODEL, OLLAMA_SERVER_URL)
+#   --temperature 0.8   sampling temperature
+#   --think             enable Qwen3 thinking mode (default: off)
+#   -o, --out FILE      story .md (default output/story_generated_<timestamp>.md)
+#   -a, --audio FILE    mp3 output (default: <story name>.mp3)
+#   --no-audio          skip synthesis
+#   --voice VOICE       default zh-CN-YunyangNeural, or a short name like 'xiaoxiao'
+#   --rate -20%         speaking rate (default: -20%)
+```
+
+Notes:
+
+- Every sentence is saved on its own line in the `.md` (the model is asked for
+  this, and the output is re-formatted to guarantee it).
+- Only the Chinese items from the vocab file are used; glosses (the
+  other-language text in the list) are never output. In addition, the model
+  may use ONLY words from the official HSK-1 level — **no HSK-2 or above**.
+  The allowed HSK-1 list is `data/hsk1.txt` (520 words: the union of the HSK
+  2.0 level-1 and the current HSK 3.0 level-1 lists, both official level-1
+  wordlists). The same file drives both the prompt and the out-of-list word
+  checker, so the model's contract and the validation never drift apart.
+- Every generated chunk is scanned for out-of-list words (greedy longest-match
+  against vocab ∪ HSK-1); offending sentences are rewritten sentence-by-sentence
+  (up to 4 rounds, temperature 0.3) until ≤3% of characters are outside the
+  allowed set.
+- The sentence count has a small tolerance of ±max(2, N/10) per chunk; the
+  model is re-asked up to 3 times otherwise.
+- Stray code fences, headings, or speaker tags are stripped before saving.
+- Default speaking rate here is **-20%** (slower than tts.py's -15%); override
+  with `--rate`.
+- **Thinking mode is off by default** (`--think` to enable): qwen3.8 spends its
+  whole output budget on the hidden `thinking` field and returns empty `content`
+  for long tasks — e.g. a 100-sentence story took ~13.7k thinking tokens with no
+  story. With thinking off the story comes directly; if the model ever returns
+  only thinking, the call is retried once with thinking disabled.
+
 ## Notes
 
 - Default speaking rate is **-15%** (slightly slower, for learners) in both `tts.py` and

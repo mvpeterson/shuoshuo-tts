@@ -58,6 +58,10 @@ async def list_chinese_voices() -> None:
     print(f"\n{len(zh)} Chinese voices available.")
 
 
+MAX_TTS_TRIES = 3  # edge-tts intermittently drops the connection (close code
+                   # 1006 / IncompleteAudio) — retry before giving up
+
+
 async def synth(
     text: str,
     voice: str,
@@ -66,10 +70,22 @@ async def synth(
     volume: str,
     pitch: str,
 ) -> None:
-    """Convert text to speech and save to an mp3 file."""
-    communicate = edge_tts.Communicate(text, voice, rate=rate, volume=volume, pitch=pitch)
-    print(f"Synthesizing with voice: {voice} ...", file=sys.stderr)
-    await communicate.save(str(output))
+    """Convert text to speech and save to an mp3 file (with retries)."""
+    last_exc: Exception | None = None
+    for attempt in range(1, MAX_TTS_TRIES + 1):
+        try:
+            communicate = edge_tts.Communicate(text, voice, rate=rate, volume=volume, pitch=pitch)
+            print(f"Synthesizing with voice: {voice} ...", file=sys.stderr)
+            await communicate.save(str(output))
+            last_exc = None
+            break
+        except Exception as exc:
+            last_exc = exc
+            print(f"  synthesis attempt {attempt}/{MAX_TTS_TRIES} failed: {exc}", file=sys.stderr)
+            if attempt < MAX_TTS_TRIES:
+                await asyncio.sleep(2.0 * attempt)
+    if last_exc is not None:
+        raise last_exc
     size_kb = output.stat().st_size / 1024
     print(f"Saved: {output} ({size_kb:.1f} KB)", file=sys.stderr)
 
